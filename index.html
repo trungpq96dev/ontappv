@@ -664,7 +664,7 @@ const CATS = {
   sql:   "SQL Server",
   cs:    "C#",
   col:   "Collections",
-  asy:   "Async",
+  asy:   "Async / Threading",
   oop:   "OOP / SOLID",
   net:   "ASP.NET",
   ef:    "Entity Framework",
@@ -672,6 +672,7 @@ const CATS = {
   js:    "JavaScript / CSS",
   ng:    "Angular / jQuery",
   svc:   "Windows Service",
+  ms:    "Microservices / MQ",
   sec:   "Bảo mật",
   bsec:  "Bảo mật ngân hàng",
   git:   "Git",
@@ -1384,6 +1385,41 @@ public async Task<IActionResult> GetReport(CancellationToken ct) {
   }
   return Ok(data);
 }`},
+
+{id:"asy8", c:"asy", q:"Thread Pool là gì và để làm gì?",
+ a:`<p><b>Thread Pool</b> là <b>bể chứa các thread tạo sẵn và tái sử dụng</b> do .NET runtime quản lý (phục vụ HTTP request ASP.NET Core, <code>Task.Run</code>, timer, continuation của <code>await</code>).</p>
+ <ul><li><b>Tiết kiệm chi phí tạo/huỷ</b>: tạo OS thread tay tốn ~1MB stack + chi phí kernel của HĐH</li>
+ <li><b>Kiểm soát độ song song</b>: giới hạn số thread chạy đồng thời để tránh nghẽn CPU vì <b>context switching</b> (10.000 request không thể tạo 10.000 thread)</li>
+ <li><b>Tự co giãn tải</b>: runtime tự tăng/giảm worker thread theo hàng đợi công việc</li></ul>
+ <div class="tip">Điểm ăn tiền: nếu gọi <code>.Result</code>/<code>.Wait()</code> chặn thread I/O sẽ gây <b>ThreadPool Starvation</b> (CPU thấp nhưng API chậm đồng loạt). Theo dõi bằng <code>dotnet-counters</code>.</div>`,
+ life:`Giống <b>đội xe công nghệ luôn trực sẵn ở bãi</b>: có khách là điều xe có sẵn đi chở, xong lại về bãi nhận cuốc tiếp — thay vì mỗi lượt khách lại mua một chiếc xe mới rồi đi xong đem đi phá bỏ.`,
+ code:`// KHÔNG nên: tự tạo OS thread cho mỗi request (tốn ~1MB stack/thread)
+new Thread(() => ProcessOrder(id)).Start();
+
+// ĐÚNG: để ThreadPool tự điều phối qua Task / async-await
+await Task.Run(() => HeavyCpuWork()); // CPU-bound
+await _repo.GetOrderAsync(id);        // I/O-bound: trả thread về pool lúc chờ`},
+
+{id:"asy9", c:"asy", q:"Multi-threading trong .NET: Concurrency vs Parallelism, Race Condition và cách đồng bộ?",
+ a:`<ul><li><b>Concurrency</b> (đồng thời xen kẽ, như <code>async/await</code> cho I/O) khác <b>Parallelism</b> (chạy song song thật trên nhiều nhân CPU, như <code>Parallel.ForEach</code>, <code>PLINQ</code>).</li>
+ <li><b>Race condition</b> (nhiều thread cùng đọc/ghi 1 biến chung) — xử lý bằng:
+   <ul><li><code>lock</code> (code đồng bộ, không <code>await</code> được bên trong)</li>
+   <li><code>SemaphoreSlim</code> (hỗ trợ <code>WaitAsync()</code> cho code <b>async</b> và giới hạn số luồng vào cùng lúc)</li>
+   <li><code>Interlocked</code> (cộng/trừ atomic cho bộ đếm, cực nhanh)</li>
+   <li><b>Concurrent Collections</b>: <code>ConcurrentDictionary</code>, <code>ConcurrentQueue</code>, <code>Channel&lt;T&gt;</code></li></ul></li>
+ <li><b>Deadlock</b>: luôn khoá theo thứ tự cố định, giữ vùng <code>lock</code> thật ngắn, không gọi I/O bên trong <code>lock</code>.</li></ul>
+ <p>Khi chạy song song gọi DB/API, luôn đặt giới hạn bằng <code>MaxDegreeOfParallelism</code> hoặc <code>SemaphoreSlim(n)</code> để không làm sập downstream.</p>`,
+ life:`Nhiều giao dịch viên cùng sửa chung 1 ô tổng quỹ mà không xếp lượt sẽ ghi đè mất tiền của nhau (<b>Race condition</b>). <code>lock</code>/<code>SemaphoreSlim</code> giống <b>ổ khoá phòng két</b> — mỗi lần chỉ đúng số người quy định được vào.`,
+ code:`// Async lock + giới hạn tối đa 4 luồng gọi API đối tác cùng lúc
+private readonly SemaphoreSlim _gate = new(4, 4);
+
+public async Task CallPartnerAsync(string id, CancellationToken ct) {
+  await _gate.WaitAsync(ct);
+  try { await _http.GetAsync("/tx/" + id, ct); }
+  finally { _gate.Release(); }
+}
+// Đếm an toàn đa luồng không cần lock:
+Interlocked.Increment(ref _processedCount);`},
 /* ================= OOP / SOLID ================= */
 {id:"oop1", c:"oop", q:"4 tính chất của OOP là gì?",
  a:`<ul><li><b>Đóng gói (Encapsulation)</b>: giấu state bên trong, chỉ lộ ra hành vi cần thiết</li>
@@ -1599,6 +1635,23 @@ public class TransfersController : ControllerBase {
   [HttpPost] // Sai Range/Required => tự trả 400 BadRequest trước khi vào hàm!
   public IActionResult Create([FromBody] TransferDto dto) => Ok();
 }`},
+
+{id:"net10", c:"net", q:"Quản lý JWT & Refresh Token như thế nào? Lưu vào đâu và xử lý ra sao?",
+ a:`<p><b>Cặp token chuẩn production</b>: <b>Access Token (JWT)</b> sống ngắn (5–15 phút) để gọi API + <b>Refresh Token</b> (chuỗi ngẫu nhiên opaque) sống dài hơn để xin cấp lại Access Token.</p>
+ <ul><li><b>Lưu ở Client (Web)</b>: tốt nhất lưu Refresh Token trong cookie <b><code>HttpOnly; Secure; SameSite=Strict/Lax</code></b> (JS không đọc được → chống XSS); Access Token giữ trong <b>RAM</b> (F5 gọi <code>/refresh</code> lấy lại). <b>Tránh <code>localStorage</code></b> với hệ thống nhạy cảm vì dính XSS là mất sạch token. (Mobile dùng Keychain/Keystore).</li>
+ <li><b>Lưu ở Server</b>: lưu <b>bản hash</b> Refresh Token trong DB/Redis (kèm <code>UserId</code>, <code>DeviceId</code>, <code>RevokedAt</code>). Muốn thu hồi Access Token ngay khi logout/khoá tài khoản thì lưu <code>jti</code> hoặc <code>sessionId</code> vào <b>Redis</b> với TTL bằng thời gian sống còn lại.</li>
+ <li><b>Xử lý mỗi request</b>: FE dùng Interceptor gắn <code>Bearer</code> token, gặp <code>401</code> thì gọi <code>/refresh</code> (có hàng đợi để không gọi trùng) rồi retry. BE xác thực chữ ký, <code>exp</code>, <code>iss</code>, <code>aud</code> và kiểm tra phiên trên Redis.</li></ul>
+ <div class="tip">Điểm cộng Senior — <b>Refresh Token Rotation + Reuse Detection</b>: mỗi lần refresh thì huỷ token cũ và cấp mới; nếu thấy token cũ đã dùng bị gửi lại → lập tức thu hồi toàn bộ phiên của user.</div>`,
+ life:`<b>Access Token</b> như <b>thẻ ra vào văn phòng chỉ có hạn 15 phút</b>; <b>Refresh Token</b> như <b>giấy uỷ quyền cất trong két khoá cứng (<code>HttpOnly</code> cookie)</b> để ra quầy lễ tân đổi thẻ mới. Nếu thấy ai mang giấy uỷ quyền cũ đã huỷ ra đòi đổi thẻ, bảo vệ lập tức khoá toàn bộ thẻ của người đó.`,
+ code:`// Server đặt Refresh Token vào HttpOnly Cookie (JS không đọc được)
+Response.Cookies.Append("refresh_token", rawRefreshToken, new CookieOptions {
+  HttpOnly = true,
+  Secure   = true,
+  SameSite = SameSiteMode.Strict,
+  Expires  = DateTimeOffset.UtcNow.AddDays(7)
+});
+// Trong DB/Redis chỉ lưu HASH của refresh token + bảng jti/sessionId để logout ngay
+await _redis.StringSetAsync("revoked:" + jti, "1", remainingTtl);`},
 
 /* ================= EF ================= */
 {id:"ef1", c:"ef", q:"AsNoTracking() dùng khi nào?",
@@ -1991,6 +2044,24 @@ UPDATE STATISTICS T_ORDER WITH FULLSCAN;   -- khi nghi lech`},
 // 300 nguoi dung dong thoi : p95 = 9200 ms   GAY
 //   -> Nguyen nhan: het connection pool (Max Pool Size = 100)
 //   -> Khong phai CPU (chi 35%), khong phai database`},
+
+{id:"perf17", c:"perf", q:"Tối ưu quản lý bộ nhớ (RAM & GC) trong .NET như thế nào?",
+ a:`<p>Hiểu nền GC trước: <b>Gen 0/1</b> dọn rất nhanh; <b>Gen 2</b> (full GC) rất đắt và gây khựng; <b>LOH</b> (object &gt; 85KB) dọn cùng Gen 2 và mặc định không nén nên dễ phân mảnh.</p>
+ <ol><li><b>Giải phóng unmanaged resource</b>: luôn dùng <code>using</code>/<code>IDisposable</code> cho DB connection, Stream, File; dùng <code>IHttpClientFactory</code> thay vì <code>new HttpClient()</code> bừa bãi.</li>
+ <li><b>Giảm allocation &amp; tránh LOH</b>: <code>StringBuilder</code> khi nối chuỗi trong vòng lặp; generic tránh <b>boxing</b>; <code>Span&lt;T&gt;</code>/<code>ReadOnlySpan&lt;T&gt;</code> khi cắt chuỗi; <code>ArrayPool&lt;T&gt;.Shared</code> cho buffer lớn; truyền <code>capacity</code> cho <code>List&lt;T&gt;</code>.</li>
+ <li><b>Dữ liệu lớn &amp; EF Core</b>: dùng <code>AsNoTracking()</code> + <code>Select()</code> projection; không <code>ToList()</code> hàng triệu dòng mà dùng streaming (<code>IAsyncEnumerable</code> / <code>yield return</code>) hoặc xử lý theo batch.</li>
+ <li><b>Tránh memory leak</b>: nhớ huỷ đăng ký event (<code>-=</code>), không nhét vô hạn vào <code>static</code> collection, tránh Captive Dependency (Scoped trong Singleton).</li>
+ <li><b>Đo thực tế</b>: <code>dotnet-counters</code>, <code>dotnet-dump</code>, dotMemory.</li></ol>`,
+ life:`Tối ưu RAM giống <b>giữ xưởng sản xuất gọn gàng</b>: không xả rác vụn liên tục (allocation), không chất đồ cồng kềnh (&gt;85KB LOH) bừa bãi, dùng xong đồ mượn trả ngay (<code>using</code>), và không ôm cả kho hàng về bàn làm việc một lúc (streaming/batch).`,
+ code:`// 1. Tránh LOH bằng ArrayPool cho buffer > 85KB
+var buf = ArrayPool<byte>.Shared.Rent(128_000);
+try { await stream.ReadAsync(buf, ct); }
+finally { ArrayPool<byte>.Shared.Return(buf); }
+
+// 2. Parse không sinh chuỗi phụ trên heap bằng ReadOnlySpan<char>
+ReadOnlySpan<char> line = "001|500000".AsSpan();
+int sep = line.IndexOf('|');
+int amt = int.Parse(line[(sep + 1)..]);`},
 
 /* ================= JAVASCRIPT / CSS ================= */
 {id:"js1", c:"js", q:"var, let, const khác nhau thế nào? Hoisting là gì?",
@@ -2555,6 +2626,73 @@ try {
   // 2. Timeout => GIỮ PENDING, đẩy vào job tra cứu trạng thái (QueryStatus)
   await _reconcileQueue.EnqueueAsync(tx.IdemKey);
 }`},
+
+{id:"svc13", c:"svc", q:"Quản lý RAM khi chạy ngầm các Background Job 24/7 như thế nào?",
+ a:`<p>Background job (<code>BackgroundService</code>, Quartz, Hangfire, Queue Worker) chạy liên tục nhiều tuần — rò rỉ nhỏ ở mỗi vòng sẽ tích tụ thành <b>OOM (Out of Memory)</b>.</p>
+ <ol><li><b>Tạo <code>IServiceScope</code> mới cho mỗi vòng/batch</b>: <code>BackgroundService</code> là Singleton, tuyệt đối không inject trực tiếp <code>DbContext</code> (Scoped) → inject <code>IServiceScopeFactory</code> và mở <code>using var scope = ...</code> để giải phóng sạch <code>DbContext</code> sau mỗi lượt.</li>
+ <li><b>Đọc &amp; xử lý theo lô (Batching)</b>: không <code>ToList()</code> cả triệu dòng; đọc theo từng chunk (500–1.000 dòng bằng keyset pagination), dùng <code>AsNoTracking()</code>, và gọi <code>db.ChangeTracker.Clear()</code> sau mỗi batch ghi.</li>
+ <li><b>Streaming &amp; tái sử dụng buffer</b>: đọc/xuất file lớn bằng <code>StreamReader</code>/<code>IAsyncEnumerable</code>, dùng <code>ArrayPool&lt;byte&gt;.Shared</code> để tránh đẩy mảng lớn vào LOH.</li>
+ <li><b>Backpressure (giới hạn hàng đợi &amp; song song)</b>: đặt <code>prefetch</code> (RabbitMQ), batch size (Kafka), <code>BoundedChannel</code>, <code>MaxDegreeOfParallelism</code> để producer không bơm tràn RAM.</li>
+ <li><b>Tránh tích rác &amp; giám sát</b>: không giữ dữ liệu không giới hạn trong <code>static</code>/<code>MemoryCache</code> thiếu <code>SizeLimit</code>; theo dõi biểu đồ <b>GC Heap / Working Set</b> (răng cưa đi lên dần là leak → <code>dotnet-dump</code>) và đặt memory limit ở Docker/K8s.</li></ol>`,
+ life:`Worker chạy 24/7 giống <b>dây chuyền nhà máy chạy suốt tháng không tắt máy</b>: xong mỗi mẻ hàng phải dọn sạch bàn (<code>Dispose</code> scope), nguyên liệu chỉ đưa vào từng thùng vừa sức (batch + backpressure), không đổ cả xe tải vào cùng lúc.`,
+ code:`protected override async Task ExecuteAsync(CancellationToken ct) {
+  while (!ct.IsCancellationRequested) {
+    // Mở scope mới mỗi lượt để DbContext được Dispose sạch
+    using (var scope = _scopeFactory.CreateScope()) {
+      var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+      var batch = await db.Jobs.AsNoTracking()
+        .Where(x => x.Id > lastId).OrderBy(x => x.Id).Take(500).ToListAsync(ct);
+      await ProcessBatchAsync(batch, ct);
+      db.ChangeTracker.Clear();
+    }
+    await Task.Delay(TimeSpan.FromSeconds(5), ct);
+  }
+}`},
+
+/* ================= MICROSERVICES / MQ ================= */
+{id:"ms1", c:"ms", q:"Kafka và RabbitMQ khác nhau thế nào? Khi nào chọn cái nào?",
+ a:`<ul><li><b>Mô hình</b>: <b>RabbitMQ</b> là message broker kiểu <b>Push</b> qua Exchange → Queue; <b>Kafka</b> là distributed event log kiểu <b>Pull</b> theo <b>offset</b> từ Topic → Partition.</li>
+ <li><b>Lưu trữ &amp; Replay</b>: RabbitMQ <b>xoá</b> message sau khi consumer ACK; Kafka <b>giữ log theo retention</b> (vài ngày/tuần), nhiều consumer group đọc độc lập và <b>replay lại được</b>.</li>
+ <li><b>Routing vs Throughput</b>: RabbitMQ mạnh về <b>routing phức tạp</b> (Direct, Topic, Fanout, Headers), hợp task queue/RPC/nghiệp vụ vừa. Kafka đạt <b>throughput cực cao</b> (hàng trăm nghìn–triệu msg/s), scale ngang theo Partition + Consumer Group.</li>
+ <li><b>Thứ tự (Ordering)</b>: RabbitMQ đảm bảo trong 1 queue (1 consumer); Kafka đảm bảo <b>trong cùng 1 partition</b> (gắn cùng <code>key</code>, ví dụ <code>AccountId</code>).</li></ul>
+ <p><b>Chọn nhanh</b>: tác vụ nền/routing phức tạp/ưu tiên độ trễ thấp từng job → <b>RabbitMQ</b>. Event streaming, log/audit khối lượng lớn, nhiều hệ thống cùng đọc và cần replay → <b>Kafka</b>.</p>`,
+ life:`<b>RabbitMQ</b> như <b>bưu điện phát thư tận tay</b>: phân loại chính xác từng địa chỉ (Exchange), người nhận ký xong (ACK) là bưu điện bỏ phiếu giao. <b>Kafka</b> như <b>quyển sổ nhật ký đánh số trang (offset)</b>: ghi liên tục tốc độ cực cao, nhiều phòng ban tự lật trang đọc theo tốc độ riêng và quay lại đọc trang cũ bất cứ lúc nào.`,
+ code:`// Kafka: gửi cùng AccountId làm Key để giữ đúng thứ tự giao dịch của 1 tài khoản
+await _producer.ProduceAsync("bank.transactions",
+  new Message<string, string> { Key = tx.AccountId, Value = json });
+
+// RabbitMQ: định tuyến linh hoạt qua Topic Exchange
+channel.BasicPublish(exchange: "bank.events", routingKey: "payment.vn.success", ...);`},
+
+{id:"ms2", c:"ms", q:"Xử lý Kafka / RabbitMQ trong thực tế để không mất và không trùng message?",
+ a:`<p>Hệ thống phân tán thực tế thường thiết kế theo mô hình <b>At-least-once</b> (không mất, nhưng chấp nhận có thể giao trùng) + <b>Idempotent Consumer</b>:</p>
+ <ol><li><b>Chống mất ở phía Consumer</b>: tắt auto-ack / auto-commit; chỉ <b>manual <code>BasicAck</code></b> (RabbitMQ) hoặc <b>commit offset</b> (Kafka) <b>sau khi đã xử lý và lưu DB xong</b>. (RabbitMQ bật durable queue + persistent message; Kafka bật <code>acks=all</code>).</li>
+ <li><b>Chống xử lý trùng (Idempotency)</b>: lưu <code>MessageId</code> / <code>IdempotencyKey</code> kèm <b><code>UNIQUE</code> constraint</b> ở DB trong cùng transaction nghiệp vụ — nếu gặp lại thì bỏ qua và ACK.</li>
+ <li><b>Retry &amp; Dead Letter (DLQ)</b>: lỗi tạm thời (mạng, DB timeout) → retry có backoff; quá số lần hoặc lỗi dữ liệu (poison pill) → đẩy sang <b>DLQ / DLT</b> + bắn cảnh báo để không chặn các message phía sau.</li>
+ <li><b>Chống mất ở phía Producer (Transactional Outbox)</b>: lưu dữ liệu nghiệp vụ + lưu bản ghi vào bảng <code>Outbox</code> trong <b>cùng 1 DB transaction</b>, rồi worker/Debezium đẩy ra Kafka/RabbitMQ — tránh cảnh commit DB xong mà gửi broker bị rớt.</li></ol>`,
+ life:`Giống <b>giao hàng thu tiền có biên nhận</b>: chỉ ký đã giao (manual ACK) sau khi kiểm đủ hàng; mỗi đơn có mã vận đơn duy nhất để không giao 2 lần (Idempotency); hàng sai địa chỉ để riêng sang kho xử lý sự cố (DLQ) cho xe đi giao đơn tiếp.`,
+ code:`// Consumer chuẩn: xử lý DB + ghi MessageId cùng transaction rồi mới ACK
+await using var tx = await _db.Database.BeginTransactionAsync();
+if (await _db.ProcessedMessages.AnyAsync(m => m.Id == msg.Id)) {
+  channel.BasicAck(ea.DeliveryTag, false); return; // đã xử lý -> bỏ qua
+}
+await ApplyBusinessAsync(msg);
+_db.ProcessedMessages.Add(new ProcessedMessage { Id = msg.Id });
+await _db.SaveChangesAsync();
+await tx.CommitAsync();
+channel.BasicAck(ea.DeliveryTag, false); // chỉ ACK sau khi DB commit!`},
+
+{id:"ms3", c:"ms", q:"Saga Pattern giữa các Microservices là gì? Choreography vs Orchestration?",
+ a:`<p>Trong microservices mỗi service có DB riêng nên không dùng được ACID transaction cục bộ (còn 2PC khoá tài nguyên lâu, dễ kẹt). <b>Saga</b> chia 1 giao dịch lớn thành chuỗi <b>local transaction</b> để đạt <b>eventual consistency</b>; nếu bước sau lỗi thì chạy chuỗi <b>Compensating Transaction</b> (bù trừ) ngược lại.</p>
+ <ul><li><b>Choreography (Phân tán qua Event)</b>: Service A làm xong bắn event ra Kafka/RabbitMQ → B nghe làm tiếp, lỗi thì bắn event thất bại để A tự bù trừ. <i>Ưu</i>: ít coupling, gọn với 2–3 bước. <i>Nhược</i>: nhiều bước dễ rối, khó theo dõi trạng thái tổng thể.</li>
+ <li><b>Orchestration (Điều phối tập trung)</b>: có 1 <b>Saga Orchestrator</b> (MassTransit State Machine, Temporal...) giữ state machine, lần lượt ra lệnh từng service và kích hoạt bù trừ khi fail. <i>Ưu</i>: rõ luồng, dễ monitor/debug, hợp nghiệp vụ phức tạp (thanh toán, đặt hàng nhiều bước).</li></ul>
+ <div class="tip">3 điểm thực chiến ăn tiền: (1) dùng <b>Outbox Pattern</b> ở mỗi bước; (2) mọi bước chính và bước bù trừ phải <b>idempotent</b>; (3) dùng trạng thái tạm <code>PENDING</code>/<code>RESERVED</code> (<b>Semantic Lock</b>) vì Saga không có Isolation.</div>`,
+ life:`Đặt combo du lịch (vé máy bay + khách sạn + xe): đặt vé xong, đặt khách sạn hết phòng → không "quay ngược thời gian" được mà phải gọi <b>huỷ vé máy bay (compensating transaction)</b> để hoàn tiền lại cho khách.`,
+ code:`// Minh họa luồng Orchestration Saga (ví dụ MassTransit StateMachine):
+// 1. OrderService   : Tạo đơn (Status = PENDING)        | Bù trừ: CancelOrder
+// 2. PaymentService : Giữ/trừ tiền (ReserveFunds)       | Bù trừ: RefundFunds
+// 3. InventorySvc   : Trừ kho (ReserveStock)            | Lỗi -> kích hoạt Refund + Cancel
+// 4. OrderService   : Chốt đơn (Status = CONFIRMED)`},
 /* ================= BẢO MẬT ================= */
 {id:"sec1", c:"sec", q:"Phòng SQL Injection bằng cách nào?",
  a:`<p><b>Không bao giờ nối chuỗi</b> để dựng câu SQL từ dữ liệu người dùng.</p>
